@@ -1,0 +1,46 @@
+{
+  "schema_version": 2,
+  "networks": [
+    {
+      "id": "resnet20",
+      "slots": 16384,
+      "input_kind": "cifar10",
+      "class_count": 10,
+      "key_mode": "serialized",
+      "standalone_merges": [],
+      "stages": [
+        {"id": "layer2_block1", "peak_slots": 16384, "output_slots": 8192, "merge_allowed": true},
+        {"id": "layer3_block1", "peak_slots": 8192, "output_slots": 4096, "merge_allowed": true},
+        {"id": "GAP_FC", "peak_slots": 4096, "output_slots": 10, "merge_allowed": false}
+      ]
+    },
+    {
+      "id": "vgg11",
+      "slots": 16384,
+      "input_kind": "cifar10",
+      "class_count": 10,
+      "key_mode": "serialized",
+      "standalone_merges": [],
+      "stages": [
+        {"id": "pool1", "peak_slots": 16384, "output_slots": 4096, "merge_allowed": true},
+        {"id": "pool2", "peak_slots": 8192, "output_slots": 2048, "merge_allowed": true},
+        {"id": "pool3", "peak_slots": 4096, "output_slots": 1024, "merge_allowed": true},
+        {"id": "pool4", "peak_slots": 2048, "output_slots": 512, "merge_allowed": true},
+        {"id": "FC3", "peak_slots": 1024, "output_slots": 10, "merge_allowed": false}
+      ]
+    },
+    {
+      "id": "lenet5",
+      "slots": 4096,
+      "input_kind": "mnist",
+      "class_count": 10,
+      "key_mode": "private",
+      "standalone_merges": [{"id": "pool1_direct4", "after": "pool1", "bits": 4, "fanin": 4}],
+      "stages": [
+        {"id": "pool1", "peak_slots": 3456, "output_slots": 864, "merge_allowed": true},
+        {"id": "pool2", "peak_slots": 1024, "output_slots": 256, "merge_allowed": true},
+        {"id": "FC3", "peak_slots": 256, "output_slots": 10, "merge_allowed": false}
+      ]
+    }
+  ]
+}
