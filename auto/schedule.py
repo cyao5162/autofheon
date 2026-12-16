@@ -56,24 +56,27 @@ def estimate(route, stage_seconds, merge_costs):
     return total
 
 
-def profiles(model, records):
+def profiles(model, records, time_field="forward_s"):
+    if time_field not in {"forward_s", "wall_s"}:
+        raise ValueError(f"unsupported complete-batch time field: {time_field}")
     candidates = routes(model)
     grouped = {}
     for row in records:
         if row["model"] != model:
             continue
         route = candidates[row["bits"]]
-        wall, rss = row["wall_s"], row["peak_kib"]
-        if (row["images"] != route["images"] or not math.isfinite(wall) or wall <= 0
+        seconds, rss = row.get(time_field), row["peak_kib"]
+        if (row["images"] != route["images"] or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds) or seconds <= 0
                 or not isinstance(rss, int) or rss <= 0):
-            raise ValueError("invalid complete-batch measurement")
-        grouped.setdefault(row["bits"], []).append((wall, rss))
+            raise ValueError(f"invalid complete-batch measurement for bits={row['bits']}: expected {time_field} and peak_kib")
+        grouped.setdefault(row["bits"], []).append((seconds, rss))
     return [dict(**candidates[bits], seconds=statistics.mean(t for t, _ in data),
                  peak_kib=max(m for _, m in data), trials=len(data))
             for bits, data in sorted(grouped.items())]
 
 
-def choose(candidates, total, memory_kib, reserve_kib):
+def choose(candidates, total, memory_kib, reserve_kib, time_field="forward_s"):
     if total < 0 or not 0 <= reserve_kib <= memory_kib:
         raise ValueError("invalid input count, memory budget or reserve")
     usable = [r for r in candidates if r["peak_kib"] <= memory_kib-reserve_kib]
@@ -93,7 +96,7 @@ def choose(candidates, total, memory_kib, reserve_kib):
         batches.append(r)
         n -= r["images"]
     batches.reverse()
-    return dict(images=total, predicted_wall_s=best[total],
+    return dict(images=total, time_field=time_field, **{f"predicted_{time_field}": best[total]},
                 predicted_peak_kib=max((r["peak_kib"] for r in batches), default=0), batches=batches)
 
 
@@ -116,8 +119,17 @@ def execute(args, route, first, parent):
         scores = [float(row[f"logit{i}"]) for i in range(10)]
         if not all(map(math.isfinite,scores)) or int(row["prediction"]) != max(range(10), key=scores.__getitem__):
             raise ValueError(f"invalid logits in {trial}")
+    with (trial/"output"/"metrics.csv").open() as f:
+        metrics, = list(csv.DictReader(f))
+    forward = float(metrics["forward_s"])
+    peak = int((trial/"rss.kib").read_text())
+    if int(metrics["images"]) != len(rows) or not 0 < forward <= elapsed or peak <= 0:
+        raise ValueError(f"invalid worker timing or memory measurement in {trial}")
     measurement = dict(model=args.model, bits=route["bits"], images=len(rows), first=first,
-                       wall_s=elapsed, peak_kib=int((trial/"rss.kib").read_text()))
+                       forward_s=forward, avg_forward_s=forward/len(rows), wall_s=elapsed, peak_kib=peak)
+    file = trial/"measurement.tmp"
+    file.write_text(json.dumps(measurement)+"\n")
+    file.replace(trial/"measurement.json")
     return trial, measurement
 
 
@@ -129,6 +141,8 @@ def main():
     parser.add_argument("--contract", action="store_true", help="show full route identities and merge operations with routes")
     parser.add_argument("--components", type=Path, help="JSON with stage_seconds and merge_costs for one route")
     parser.add_argument("--profile", type=Path, default=Path("calibration"))
+    parser.add_argument("--time-field", choices=("forward_s", "wall_s"), default="forward_s",
+                        help="batch cost for plan/run, wall_s supports legacy calibration data")
     parser.add_argument("--output", type=Path, default=Path("inference"))
     parser.add_argument("--root", type=Path, default=HERE.parent)
     parser.add_argument("--build", type=Path, default=HERE/"build")
@@ -170,17 +184,15 @@ def main():
             result = []
             for i in selected:
                 for _ in range(args.repeat):
-                    trial, row = execute(args, catalogue[i], args.first, args.profile)
-                    file = trial/"measurement.tmp"
-                    file.write_text(json.dumps(row)+"\n")
-                    file.replace(trial/"measurement.json")
+                    _, row = execute(args, catalogue[i], args.first, args.profile)
                     result.append(row)
         else:
             if args.memory_kib is None or args.images is None:
                 parser.error("plan/run needs --images and --memory-kib")
             data = [json.loads(p.read_text()) for p in args.profile.glob("*/measurement.json")]
-            candidates = [r for r in profiles(args.model,data) if r["bits"] in selected]
-            result = choose(candidates,args.images,args.memory_kib,args.reserve_kib)
+            data = [row for row in data if row["bits"] in selected]
+            candidates = profiles(args.model,data,args.time_field)
+            result = choose(candidates,args.images,args.memory_kib,args.reserve_kib,args.time_field)
             if args.action == "run":
                 args.output.mkdir(parents=True,exist_ok=True)
                 first = args.first
